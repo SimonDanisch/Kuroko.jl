@@ -189,6 +189,8 @@ out of the video (it jumps from the last frame before to the first after), for
 waits nobody wants to watch.
 """
 pause(s::Screencast) = (@lock s.lock s.paused = true; s)
+
+"Record again after [`pause`](@ref)."
 resume(s::Screencast) = (@lock s.lock s.paused = false; s)
 
 function pause(f::Function, s::Screencast)

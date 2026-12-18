@@ -131,7 +131,7 @@ end
 """
     cdp(target, method, params = nothing; timeout = 30) -> result
 
-Send one CDP command and return its result. `target` is a [`Connection`](@ref),
+Send one CDP command and return its result. `target` is a `Connection`,
 a [`Browser`](@ref) or a [`Tab`](@ref) (whose session the command goes to).
 `params` is anything JSON writes as an object: a `Dict` or a `NamedTuple`.
 """

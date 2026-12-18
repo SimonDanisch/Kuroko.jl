@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<p>workers</p>
+<script>
+  // What a service worker and a shared worker see, as `window.seen`.
+  window.seen = (async () => {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const sw = await new Promise(resolve => {
+      navigator.serviceWorker.addEventListener('message', e => resolve(e.data), {once: true});
+      (reg.active || reg.waiting || reg.installing).postMessage('who');
+    });
+    const shared = await new Promise(resolve => {
+      const w = new SharedWorker(URL.createObjectURL(new Blob(
+        ["onconnect = e => e.ports[0].postMessage(navigator.userAgent)"], {type: 'text/javascript'})));
+      w.port.onmessage = e => resolve(e.data);
+    });
+    return {sw, shared};
+  })();
+</script>

@@ -20,6 +20,7 @@ mutable struct Tab
     rng::Random.Xoshiro              # human-like motion and timing
     console::ConsoleLog              # what its pages logged
     overlay::Union{Nothing,String}   # the drawn cursor's script, once installed
+    world::Int                       # Kuroko's isolated world in the page (0: none yet)
 end
 
 Base.show(io::IO, p::Tab) = print(io, "Tab(", p.target_id[1:min(end, 8)], ")")
@@ -39,27 +40,42 @@ targets(b::Browser; type = "page") =
     [t for t in cdp(b, "Target.getTargets")["targetInfos"] if type === nothing || t["type"] == type]
 
 """
-    attach(browser, target_id; console = true, dialogs = :dismiss, seed = rand(UInt)) -> Tab
+    attach(browser, target_id; console, dialogs = :dismiss, seed = rand(UInt)) -> Tab
 
 Drive a tab that is already open (see [`targets`](@ref)). `console` records
 what its pages log ([`console_messages`](@ref)); `dialogs` answers their
 `alert`, `confirm` and `prompt` (`:accept` or `:dismiss`), which would
 otherwise wait for a person.
+
+A page can tell that its console is being recorded (the browser reads what it
+logs). So `console` is on by default in Electron, which is for testing your
+own apps, and off in an installed browser, which is for the open web.
 """
 function attach(b::Browser, target_id::AbstractString; window = nothing, seed = rand(UInt),
-                console::Bool = true, dialogs::Symbol = :dismiss)
+                console::Bool = records_console(b.kind), dialogs::Symbol = :dismiss)
     check_dialogs(b.kind, dialogs)
     session = cdp(b, "Target.attachToTarget", (; targetId = target_id, flatten = true))["sessionId"]
     t = Tab(b, String(target_id), String(session), window, (0.0, 0.0), 0, 0, Random.Xoshiro(seed),
-            ConsoleLog(), nothing)
+            ConsoleLog(console), nothing, 0)
     answer_dialogs!(t, dialogs)
+    b.user_agent === nothing || restore_user_agent(t)
     cdp(t, "Page.enable")
     console && record_console!(t)
     return t
 end
 
+# Whether a new tab records its console by default: where the pages are your
+# own, not where they could hold it against the browser.
+records_console(::Electron) = true
+records_console(::Union{Nothing,Chromium}) = false
+
+# The user agent the browser gives its tabs: its own, or the one of
+# `b.user_agent` (a headless browser's name with a window).
+restore_user_agent(t::Tab) =
+    cdp(t, "Emulation.setUserAgentOverride", something(t.browser.user_agent, (; userAgent = "")))
+
 """
-    new_tab(browser; url = "about:blank", viewport = nothing, console = true,
+    new_tab(browser; url = "about:blank", viewport = nothing, console,
             dialogs = :dismiss, seed = rand(UInt)) -> Tab
     new_tab(f, browser; kwargs...)
 
@@ -78,7 +94,7 @@ function new_tab(f::Function, b::Browser; kwargs...)
 end
 
 function new_tab(b::Browser; url::AbstractString = "about:blank", viewport = nothing,
-                 seed = rand(UInt), console::Bool = true, dialogs::Symbol = :dismiss, kwargs...)
+                 seed = rand(UInt), console::Bool = records_console(b.kind), dialogs::Symbol = :dismiss, kwargs...)
     check_dialogs(b.kind, dialogs)    # before a window opens that nobody would close
     target, window = open_tab(b.kind, b; kwargs...)
     t = attach(b, target; window, seed, console, dialogs)
@@ -178,18 +194,51 @@ function js_error(details)
     return JSError(String(get(details, "text", "")))
 end
 
+# A page can watch what runs in its own JavaScript world: it can wrap the DOM
+# functions a script calls and look at who called them. Kuroko's own work in
+# the page (finding elements, aiming, checking visibility) runs in an isolated
+# world instead, which shares the DOM but none of the page's JavaScript. A
+# navigation takes the world along with the document; it is made again then.
+
+# Run `f(context)`: in the page's world (`context === nothing`), or in Kuroko's.
+function in_world(f::Function, t::Tab, isolated::Bool)
+    isolated || return f(nothing)
+    t.world == 0 && (t.world = new_world(t))
+    try
+        return f(t.world)
+    catch e
+        e isa CDPError && occursin("Cannot find context with specified id", e.message) || rethrow()
+        t.world = new_world(t)
+        return f(t.world)
+    end
+end
+
+function new_world(t::Tab)
+    frame = cdp(t, "Page.getFrameTree")["frameTree"]["frame"]["id"]
+    return Int(cdp(t, "Page.createIsolatedWorld", (; frameId = frame, worldName = "kuroko"))["executionContextId"])
+end
+
 """
-    evaluate(tab, js; await = true, gesture = false, timeout = 30) -> value
+    evaluate(tab, js; isolated = false, await = true, gesture = false, timeout = 30) -> value
 
 Run the JavaScript expression `js` in the page and return its value as JSON
 gives it (`nothing` for `undefined`). A promise is awaited. `gesture = true`
 runs it as if the user had just clicked, for APIs that require that. A thrown
 error comes back as a [`JSError`](@ref).
+
+The page's own scripts could notice `js` running (they can wrap the DOM
+functions it calls). `isolated = true` runs it where they can't: it sees the
+same DOM, but none of the page's JavaScript variables. Kuroko's element
+functions run that way.
 """
-function evaluate(p::Tab, js::AbstractString; await::Bool = true, gesture::Bool = false,
-                  timeout::Real = 30.0)
-    r = cdp(p, "Runtime.evaluate", (; expression = js, returnByValue = true,
-                                      awaitPromise = await, userGesture = gesture); timeout)
+function evaluate(p::Tab, js::AbstractString; isolated::Bool = false, await::Bool = true,
+                  gesture::Bool = false, timeout::Real = 30.0)
+    params = Dict{String,Any}("expression" => js, "returnByValue" => true, "awaitPromise" => await,
+                              "userGesture" => gesture)
+    r = in_world(p, isolated) do context
+        context === nothing || (params["contextId"] = context)
+        cdp(p, "Runtime.evaluate", params; timeout)
+    end
     haskey(r, "exceptionDetails") && throw(js_error(r["exceptionDetails"]))
     return get(r["result"], "value", nothing)
 end
@@ -215,19 +264,20 @@ new Promise(resolve => {
 })"""
 
 """
-    wait_for(tab, predicate; timeout = 10, what = predicate) -> value
+    wait_for(tab, predicate; timeout = 10, isolated = false, what = predicate) -> value
 
 Wait until the JavaScript expression `predicate` is truthy in the page, and
 return its value. The check runs in the page every 20 ms, and starts over in
 the new document when the page navigates meanwhile. `what` says in the
-[`WaitTimeout`](@ref) what did not happen.
+[`WaitTimeout`](@ref) what did not happen. For `isolated` see [`evaluate`](@ref).
 """
-function wait_for(p::Tab, predicate::AbstractString; timeout::Real = 10.0, what::AbstractString = repr(predicate))
+function wait_for(p::Tab, predicate::AbstractString; timeout::Real = 10.0, isolated::Bool = false,
+                  what::AbstractString = repr(predicate))
     deadline = time() + timeout
     while true
         left = deadline - time()
         r = try
-            evaluate(p, wait_js(predicate, max(0, round(Int, left * 1000))); timeout = left + 5)
+            evaluate(p, wait_js(predicate, max(0, round(Int, left * 1000))); isolated, timeout = left + 5)
         catch e
             # A navigation destroyed the document the check ran in.
             e isa CDPError && occursin(r"context|navigat"i, e.message) && time() < deadline || rethrow()
@@ -241,7 +291,26 @@ function wait_for(p::Tab, predicate::AbstractString; timeout::Real = 10.0, what:
 end
 
 """
-    screenshot(tab; format = "png", quality = nothing, full_page = false) -> Vector{UInt8}
+    Screenshot
+
+An image the browser took, encoded (`data`) as `format` ("png", "jpeg" or
+"webp"). It displays as the image where Julia shows images (a notebook, an
+agent's eval); `write(path, shot)` saves it.
+"""
+struct Screenshot
+    data::Vector{UInt8}
+    format::String
+end
+
+Base.show(io::IO, s::Screenshot) = print(io, "Screenshot(", s.format, ", ", length(s.data), " bytes)")
+Base.write(io::IO, s::Screenshot) = write(io, s.data)
+Base.show(io::IO, ::MIME"image/png", s::Screenshot) = write(io, s.data)
+Base.show(io::IO, ::MIME"image/jpeg", s::Screenshot) = write(io, s.data)
+Base.showable(::MIME"image/png", s::Screenshot) = s.format == "png"
+Base.showable(::MIME"image/jpeg", s::Screenshot) = s.format == "jpeg"
+
+"""
+    screenshot(tab; format = "png", quality = nothing, full_page = false) -> Screenshot
     screenshot(tab, path; kwargs...) -> path
 
 The page as an image: what the viewport shows, or the whole page with
@@ -259,7 +328,7 @@ function screenshot(p::Tab; format::AbstractString = "png", quality = nothing, f
         params["clip"] = clip
         params["captureBeyondViewport"] = true
     end
-    return base64decode(cdp(p, "Page.captureScreenshot", params)["data"])
+    return Screenshot(base64decode(cdp(p, "Page.captureScreenshot", params)["data"]), String(format))
 end
 
 screenshot(p::Tab, path::AbstractString; kwargs...) = write_image(path, (; format) -> screenshot(p; format, kwargs...))
@@ -283,6 +352,7 @@ page's own scripts. Returns an id for [`remove_init_script`](@ref).
 add_init_script(t::Tab, js::AbstractString) =
     String(cdp(t, "Page.addScriptToEvaluateOnNewDocument", (; source = js))["identifier"])
 
+"Stop running the script that [`add_init_script`](@ref) returned `id` for, in pages loaded from now on."
 remove_init_script(t::Tab, id::AbstractString) =
     (cdp(t, "Page.removeScriptToEvaluateOnNewDocument", (; identifier = id)); nothing)
 

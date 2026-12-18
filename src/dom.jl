@@ -1,6 +1,11 @@
-# Elements of a page, by selector. A `Locator` is a query, not a handle: it
-# finds its elements again every time it is used, so it stays good when the
-# page re-renders them.
+# Elements of a page, by selector or by a ref from a snapshot. A `Locator` is a
+# query, not a handle: it finds its elements again every time it is used, so it
+# stays good when the page re-renders them. A `RefLocator` is one element, by
+# the browser's id for its node: it stays good as long as that node is in the
+# page.
+
+"An element (or elements) of a tab's page: a [`Locator`](@ref) or a ref from a [`snapshot`](@ref)."
+abstract type AbstractLocator end
 
 """
     Locator
@@ -19,7 +24,7 @@ match (the first match if none is visible), or the one its index picks. It
 finds its elements anew each time, so it stays good when the page re-renders.
 Every input function takes one as its target: `click(tab["#save"])`.
 """
-struct Locator
+struct Locator <: AbstractLocator
     tab::Tab
     css::String
     text::Union{Nothing,String,Regex}
@@ -40,6 +45,28 @@ function Base.show(io::IO, l::Locator)
     print(io, "]")
     l.index == 0 || print(io, "[", l.index, "]")
 end
+
+"""
+    tab[ref = "e12"]
+
+The element a [`snapshot`](@ref) lists with `[ref=e12]`. It works wherever a
+[`Locator`](@ref) does, for as long as the element stays in the page; after
+the page changed it (a navigation, a re-render), take a new snapshot.
+"""
+struct RefLocator <: AbstractLocator
+    tab::Tab
+    node::Int                        # the browser's backend node id
+end
+
+Base.getindex(t::Tab; ref::Union{AbstractString,Integer}) = RefLocator(t, parse_ref(ref))
+parse_ref(r::Integer) = Int(r)
+function parse_ref(r::AbstractString)
+    m = match(r"^(?:\[?ref=)?e(\d+)\]?$", strip(r))
+    m === nothing && throw(ArgumentError("a ref is written like \"e12\", as `snapshot` lists it, not $(repr(r))"))
+    return parse(Int, m[1])
+end
+
+Base.show(io::IO, r::RefLocator) = print(io, "tab[ref = \"e", r.node, "\"]")
 
 # A Julia regex as JavaScript writes it.
 function js_regex(r::Regex)
@@ -66,48 +93,89 @@ const FIND_JS = """
     return {all, one};
 }"""
 
-# Run the JS function `f(el, all)` on the element `l` means. Returns
-# `(found, value)`: `found` is false when nothing matches.
-function on_element(l::Locator, f::AbstractString)
+# Run the JS function `f(el, all)` on the element `l` means, in Kuroko's
+# isolated world unless `isolated = false`. Returns `(found, value)`: `found`
+# is false when nothing matches.
+function on_element(l::Locator, f::AbstractString; isolated::Bool = true)
     r = evaluate(l.tab, """(() => {
         const {all, one} = ($FIND_JS)($(query_json(l)));
         return one ? {found: true, value: ($f)(one, all)} : {found: false};
-    })()""")
+    })()"""; isolated)
     return (r["found"], get(r, "value", nothing))
 end
 
+# The element's handle in the world `context` (the page's when `nothing`), or
+# `nothing` when it is gone.
+function resolve_node(r::RefLocator, context::Union{Nothing,Int})
+    params = Dict{String,Any}("backendNodeId" => r.node)
+    context === nothing || (params["executionContextId"] = context)
+    reply = try
+        cdp(r.tab, "DOM.resolveNode", params)
+    catch e
+        # Removed from the page, or the page itself was replaced.
+        e isa CDPError && occursin(r"^No node with given id|^Node with given id does not belong to the document", e.message) &&
+            return nothing
+        rethrow()
+    end
+    return String(reply["object"]["objectId"])
+end
+
+function on_element(r::RefLocator, f::AbstractString; isolated::Bool = true)
+    object = in_world(context -> resolve_node(r, context), r.tab, isolated)
+    object === nothing && return (false, nothing)
+    try
+        reply = cdp(r.tab, "Runtime.callFunctionOn",
+                    (; objectId = object, functionDeclaration = "function () { return ($f)(this, [this]); }",
+                       returnByValue = true, awaitPromise = true))
+        haskey(reply, "exceptionDetails") && throw(js_error(reply["exceptionDetails"]))
+        return (true, get(reply["result"], "value", nothing))
+    finally
+        cdp(r.tab, "Runtime.releaseObject", (; objectId = object))
+    end
+end
+
+# Why `l` names no element.
+missing_reason(::Locator) = "nothing matches it"
+missing_reason(::RefLocator) = "it is no longer in the page (take a new snapshot)"
+
 # The value, or an error naming what `l` was needed for.
-function on_element!(l::Locator, f::AbstractString, purpose::AbstractString)
-    found, value = on_element(l, f)
-    found || error("can't $purpose $l: nothing matches it")
+function on_element!(l::AbstractLocator, f::AbstractString, purpose::AbstractString; isolated::Bool = true)
+    found, value = on_element(l, f; isolated)
+    found || error("can't $purpose $l: ", missing_reason(l))
     return value
 end
 
 # How many elements `l` matches.
-Base.length(l::Locator) = Int(evaluate(l.tab, "($FIND_JS)($(query_json(l))).all.length"))
-Base.isempty(l::Locator) = !on_element(l, "el => true")[1]
+Base.length(l::Locator) = Int(evaluate(l.tab, "($FIND_JS)($(query_json(l))).all.length"; isolated = true))
+Base.isempty(l::AbstractLocator) = !on_element(l, "el => true")[1]
 
 """
     inner_text(locator) -> Union{String,Nothing}
 
 The text of the element as it is rendered (`innerText`), `nothing` when
-nothing matches. Its siblings: `inner_html`, `input_value` (an input's
-`value`), `attribute(locator, name)`, `bounding_box`, `isvisible`, and
-`inner_texts` for every match.
+nothing matches.
 """
-inner_text(l::Locator) = on_element(l, "el => el.innerText")[2]
-inner_html(l::Locator) = on_element(l, "el => el.innerHTML")[2]
-input_value(l::Locator) = on_element(l, "el => el.value ?? null")[2]
-attribute(l::Locator, name::AbstractString) = on_element(l, "el => el.getAttribute($(JSON.json(name)))")[2]
-inner_texts(l::Locator) = String.(evaluate(l.tab, "($FIND_JS)($(query_json(l))).all.map(e => e.innerText)"))
+inner_text(l::AbstractLocator) = on_element(l, "el => el.innerText")[2]
+
+"The element's HTML inside it (`innerHTML`), `nothing` when nothing matches."
+inner_html(l::AbstractLocator) = on_element(l, "el => el.innerHTML")[2]
+
+"The `value` of an input, select or textarea, `nothing` when nothing matches."
+input_value(l::AbstractLocator) = on_element(l, "el => el.value ?? null")[2]
+
+"The element's attribute `name`, `nothing` when it has none or nothing matches."
+attribute(l::AbstractLocator, name::AbstractString) = on_element(l, "el => el.getAttribute($(JSON.json(name)))")[2]
+
+"The rendered text of every element the locator matches."
+inner_texts(l::Locator) = String.(evaluate(l.tab, "($FIND_JS)($(query_json(l))).all.map(e => e.innerText)"; isolated = true))
 
 "Whether the element is rendered: it matches, it has a size, nothing hides it."
-isvisible(l::Locator) = on_element(l, """el => {
+isvisible(l::AbstractLocator) = on_element(l, """el => {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && el.checkVisibility({visibilityProperty: true, opacityProperty: true}); }""")[2] === true
 
 "The element's box in viewport CSS pixels, `(; x, y, width, height)`, or `nothing`."
-function bounding_box(l::Locator)
+function bounding_box(l::AbstractLocator)
     found, r = on_element(l, "el => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }")
     found || return nothing
     return (x = Float64(r[1]), y = Float64(r[2]), width = Float64(r[3]), height = Float64(r[4]))
@@ -122,19 +190,20 @@ is its top left corner, or a Makie block's, whose origin is its bottom left.
 
     click(tab, relative_pos(tab["#slider"], (0.8, 0.5)))
 """
-function relative_pos(l::Locator, (rx, ry))
+function relative_pos(l::AbstractLocator, (rx, ry))
     box = bounding_box(l)
-    box === nothing && error("can't find a point in $l: nothing matches it")
+    box === nothing && error("can't find a point in $l: ", missing_reason(l))
     return (box.x + rx * box.width, box.y + ry * box.height)
 end
 
 """
-    evaluate(locator, js) -> value
+    evaluate(locator, js; isolated = false) -> value
 
 Call the JavaScript function `js` with the element: `evaluate(tab["video"],
-"el => el.paused")`.
+"el => el.paused")`. For `isolated` see [`evaluate(tab, js)`](@ref evaluate).
 """
-evaluate(l::Locator, js::AbstractString) = on_element!(l, js, "evaluate on")
+evaluate(l::AbstractLocator, js::AbstractString; isolated::Bool = false) =
+    on_element!(l, js, "evaluate on"; isolated)
 
 """
     point(tab, locator; human = true) -> (x, y)
@@ -144,7 +213,7 @@ exact centre with `human = false`. An element off screen is scrolled into
 view first. An error says why there is nothing to aim at: no match, no size,
 or something else on top of the spot.
 """
-function point(t::Tab, l::Locator; human::Bool = true)
+function point(t::Tab, l::AbstractLocator; human::Bool = true)
     # A person aims at the middle and lands within its inner half.
     jitter() = human ? 0.25 * clamp(randn(t.rng), -1.0, 1.0) : 0.0
     jx, jy = jitter(), jitter()
@@ -173,7 +242,7 @@ point(t::Tab, query::Pair; human::Bool = true) = point(t, t[query]; human)
 
 # A locator knows its tab: `click(tab["#save"])` is `click(tab, tab["#save"])`.
 for f in (:click, :move_mouse, :tap)
-    @eval $f(l::Locator; kwargs...) = $f(l.tab, l; kwargs...)
+    @eval $f(l::AbstractLocator; kwargs...) = $f(l.tab, l; kwargs...)
 end
 
 """
@@ -181,14 +250,14 @@ end
 
 Give the element the keyboard focus, as a script would.
 """
-focus(l::Locator) = (on_element!(l, "el => { el.focus(); return true; }", "focus"); l)
+focus(l::AbstractLocator) = (on_element!(l, "el => { el.focus(); return true; }", "focus"); l)
 
 """
     scroll_into_view(locator)
 
 Scroll the element to the middle of the view.
 """
-scroll_into_view(l::Locator) =
+scroll_into_view(l::AbstractLocator) =
     (on_element!(l, "el => { el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); return true; }",
                  "scroll to"); l)
 
@@ -200,7 +269,7 @@ Replace the content of an input, a text area or an editable element with
 would (the page gets the same `input` events). [`type_text`](@ref) types key
 by key instead.
 """
-function Base.fill!(l::Locator, text::AbstractString)
+function Base.fill!(l::AbstractLocator, text::AbstractString)
     ok = on_element!(l, """el => {
         el.focus();
         if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) { el.select(); return true; }
@@ -220,7 +289,7 @@ Choose an option of a `<select>`: by its value or its label, or by its
 position (from 1). The page gets `input` and `change` events, as when a person
 picks it from the list (the list itself is drawn by the system, out of reach).
 """
-function select_option(l::Locator, choice::Union{AbstractString,Integer})
+function select_option(l::AbstractLocator, choice::Union{AbstractString,Integer})
     c = choice isa Integer ? Int(choice) : String(choice)
     problem = on_element!(l, """el => {
         if (!(el instanceof HTMLSelectElement)) return 'it is not a <select>';
@@ -247,17 +316,31 @@ function wait_for(l::Locator; state::Symbol = :visible, timeout::Real = 10.0)
            state === :detached ? "!one" :
            throw(ArgumentError("state must be :visible, :attached, :hidden or :detached"))
     wait_for(l.tab, "(() => { const {one} = ($FIND_JS)($(query_json(l))); return $test; })()";
-             timeout, what = "$l to be $state")
+             timeout, isolated = true, what = "$l to be $state")
     return l
 end
 
+# A ref's element, as `wait_for` waits for it: there is no query to re-run in
+# the page, so it asks again until the state holds.
+function wait_for(r::RefLocator; state::Symbol = :visible, timeout::Real = 10.0)
+    test = state === :visible ? () -> isvisible(r) : state === :attached ? () -> !isempty(r) :
+           state === :hidden ? () -> !isvisible(r) : state === :detached ? () -> isempty(r) :
+           throw(ArgumentError("state must be :visible, :attached, :hidden or :detached"))
+    deadline = time() + timeout
+    while !test()
+        time() < deadline || throw(WaitTimeout("$r to be $state", Float64(timeout)))
+        sleep(0.05)
+    end
+    return r
+end
+
 """
-    screenshot(locator; kwargs...) -> Vector{UInt8}
+    screenshot(locator; kwargs...) -> Screenshot
     screenshot(locator, path; kwargs...) -> path
 
 An image of the element alone, scrolled into view first.
 """
-function screenshot(l::Locator; format::AbstractString = "png", quality = nothing)
+function screenshot(l::AbstractLocator; format::AbstractString = "png", quality = nothing)
     r = on_element!(l, """el => {
         el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
         const r = el.getBoundingClientRect();
@@ -266,7 +349,7 @@ function screenshot(l::Locator; format::AbstractString = "png", quality = nothin
     clip = Dict("x" => r[1], "y" => r[2], "width" => r[3], "height" => r[4], "scale" => 1)
     return screenshot(l.tab; format, quality, clip)
 end
-screenshot(l::Locator, path::AbstractString; kwargs...) = write_image(path, (; format) -> screenshot(l; format, kwargs...))
+screenshot(l::AbstractLocator, path::AbstractString; kwargs...) = write_image(path, (; format) -> screenshot(l; format, kwargs...))
 
 """
     click_until(tab, target, predicate; timeout = 10, interval = 0.3) -> value

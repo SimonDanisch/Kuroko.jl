@@ -7,7 +7,8 @@ function serve_pages(dir = joinpath(@__DIR__, "pages"))
     return HTTP.serve!("127.0.0.1", 0) do req
         file = joinpath(dir, lstrip(HTTP.URI(req.target).path, '/'))
         isfile(file) || return HTTP.Response(404)
-        return HTTP.Response(200, ["Content-Type" => "text/html; charset=utf-8"], read(file))
+        type = endswith(file, ".js") ? "text/javascript" : "text/html; charset=utf-8"
+        return HTTP.Response(200, ["Content-Type" => type], read(file))
     end
 end
 
@@ -128,10 +129,13 @@ function browser_tests(browser, root)
 
         @testset "screenshot" begin
             png = screenshot(p)
-            @test png[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-            @test png_size(png) == (800, 600)
+            @test png.data[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+            @test png_size(png.data) == (800, 600)
+            @test showable("image/png", png) && !showable("image/jpeg", png)    # shows as itself
+            @test sprint(show, MIME"image/png"(), png) == String(copy(png.data))
+            @test showable("image/jpeg", screenshot(p; format = "jpeg"))
             full = screenshot(p; full_page = true)
-            @test png_size(full)[2] >= 3000
+            @test png_size(full.data)[2] >= 3000
             path = screenshot(p, joinpath(mktempdir(), "shot.jpg"))
             @test read(path)[1:2] == UInt8[0xff, 0xd8]
         end
@@ -165,8 +169,10 @@ function browser_tests(browser, root)
         @test length(targets(browser)) == before
     end
 
-    new_tab(browser; url = "$root/widgets.html", viewport = (800, 600)) do tab
+    new_tab(browser; url = "$root/widgets.html", viewport = (800, 600), console = true) do tab
         locator_tests(tab)
+        snapshot_tests(browser, root)
+        person_tests(browser, root)
         console_tests(tab, browser)
         touch_tests(tab)
         overlay_tests(tab)
@@ -201,6 +207,116 @@ function browser_tests(browser, root)
     end
 end
 
+# The outline an agent reads, and acting on what it lists.
+function snapshot_tests(browser, root)
+    @testset "snapshot and refs" begin
+        new_tab(browser; url = "$root/widgets.html", viewport = (800, 600)) do tab
+            s = snapshot(tab)
+            @test s.lines[1] == "page \"\" $root/widgets.html"
+            @test occursin(r"^view \d+x600 at \(0, 0\) of \d+x2520$", s.lines[2])
+            ref(pattern) = tab[ref = match(r"\[ref=(e\d+)\]", s.lines[findfirst(contains(pattern), s.lines)])[1]]
+            body = join(s.lines[3:end], '\n')
+            @test occursin(r"^- list \[ref=e\d+\]:\n  - listitem \[ref=e\d+\]: Apples\n  - listitem \[ref=e\d+\]: Bananas ripe$"m, body)
+            @test occursin(r"^- button \"Save\" \[ref=e\d+\]$"m, body)
+            @test !occursin("Save hidden", body)                         # not rendered, not listed
+            @test occursin(r"^- textbox \[ref=e\d+\]: old$"m, body)
+            @test occursin(r"^- generic \[editable\] \[ref=e\d+\]: old text$"m, body)
+            @test occursin(r"^- combobox \[collapsed\] \[ref=e\d+\]: Apple\n  - option \"Apple\" \[selected\]"m, body)
+            @test occursin(r"^- text: Save \[ref=e\d+\]$"m, body)        # a span lends its text a ref
+
+            click(ref("button \"Save\""); human = false)
+            @test evaluate(tab, "events.save") == 1
+            fill!(ref("textbox"), "new")
+            @test input_value(tab["#name"]) == "new"
+            select_option(ref("combobox"), "Banana")
+            @test evaluate(tab, "events.changes") == ["b"]
+            @test inner_text(ref("text: Save")) == "Save" && isvisible(ref("text: Save"))
+            @test sprint(show, tab[ref = "e7"]) == "tab[ref = \"e7\"]" && tab[ref = "[ref=e7]"] == tab[ref = 7]
+            @test_throws r"written like \"e12\"" tab[ref = "save"]
+
+            # Part of the page: an element, or what is on screen.
+            @test snapshot(tab["#list"]).lines[1] == s.lines[3]
+            @test length(snapshot(tab["#list"]).lines) == 4
+            evaluate(tab, "document.getElementById('later').style.cssText = 'margin-top: 2000px; height: 20px'; document.getElementById('later').innerHTML = '<button>Far</button>'; true")
+            @test occursin("button \"Far\"", string(snapshot(tab)))
+            @test !occursin("button \"Far\"", string(snapshot(tab; viewport = true)))
+            on_screen = string(snapshot(tab; viewport = true))
+            @test occursin(r"combobox \[collapsed\] \[ref=e\d+\]: Banana", on_screen) && !occursin("option", on_screen)
+            @test occursin("option \"Banana\"", string(snapshot(tab["#fruit"])))     # its choices
+
+            # A label's text is the control's name, not a line of its own; the
+            # same words elsewhere stay.
+            evaluate(tab, """document.body.insertAdjacentHTML('afterbegin',
+                '<label>Email <input></label><label><input type="checkbox"> Weekly</label><p>Email</p>'); true""")
+            labelled = string(snapshot(tab))
+            @test occursin(r"^- textbox \"Email\" \[ref=e\d+\]\n- checkbox \"Weekly\" \[ref=e\d+\]\n- paragraph \[ref=e\d+\]: Email$"m, labelled)
+            @test !occursin("text: Email", labelled) && !occursin("text: Weekly", labelled)
+
+            # A ref outlives nothing: after the page changed, it says so.
+            save = ref("button \"Save\"")
+            reload(tab)
+            @test isempty(save)
+            @test_throws r"no longer in the page \(take a new snapshot\)" click(save)
+            @test_throws WaitTimeout wait_for(save; timeout = 0.2)
+            @test wait_for(save; state = :detached) === save
+        end
+    end
+end
+
+# What a page can tell about the browser and about Kuroko.
+function person_tests(browser, root)
+    @testset "a person's browser" begin
+        new_tab(browser; url = "$root/widgets.html", viewport = (800, 600)) do tab
+            @test evaluate(tab, "navigator.webdriver") == false
+            # Recording the console is something a page can notice: only by
+            # default where the pages are your own.
+            if browser.kind isa Electron
+                @test tab.console.recording
+            else
+                @test !tab.console.recording
+                @test_throws r"does not record its console: open it with `console = true`" console_messages(tab)
+            end
+            ua = evaluate(tab, "navigator.userAgent")
+            @test !occursin("Headless", ua)
+            @test evaluate(tab, "new Promise(r => { const w = new Worker(URL.createObjectURL(new Blob(['postMessage(navigator.userAgent)']))); w.onmessage = e => r(e.data); })") == ua
+            if browser.kind isa Chromium
+                # The client hints still match what the browser is.
+                @test !isempty(evaluate(tab, "navigator.userAgentData.brands"))
+                # Workers too have the browser's name, the ones a tab doesn't own included.
+                goto(tab, "$root/worker.html")
+                seen = evaluate(tab, "window.seen")
+                @test seen["sw"]["userAgent"] == ua && seen["shared"] == ua
+                goto(tab, "$root/widgets.html")
+                emulate(tab, phone()) do
+                end
+                @test evaluate(tab, "navigator.userAgent") == ua                # not back to HeadlessChrome
+            end
+
+            # The page watches who calls its DOM functions; Kuroko's own work
+            # in the page happens where it can't see.
+            evaluate(tab, """(() => { window.calls = 0;
+                for (const [proto, name] of [[Document.prototype, 'querySelectorAll'], [Document.prototype, 'elementFromPoint'],
+                                             [Element.prototype, 'getBoundingClientRect'], [Element.prototype, 'checkVisibility']]) {
+                    const f = proto[name];
+                    proto[name] = function (...a) { window.calls++; return f.apply(this, a); };
+                } return true; })()""")
+            @test inner_text(tab["li" => "Bananas"]) == "Bananas ripe" && length(tab["li"]) == 3
+            @test isvisible(tab["#save"]) && bounding_box(tab["#save"]) !== nothing
+            click(tab["#save"]); fill!(tab["#name"], "quiet"); wait_for(tab["#save"])
+            s = snapshot(tab)
+            click(tab[ref = match(r"button \"Save\" \[ref=(e\d+)\]", string(s))[1]])
+            @test evaluate(tab, "[window.calls, events.save]") == [0, 2]
+            @test evaluate(tab, "document.querySelectorAll('li').length, window.calls") == 1   # the page's own world
+            @test evaluate(tab, "typeof window.events"; isolated = true) == "undefined"     # none of its variables
+            @test evaluate(tab, "document.querySelectorAll('li').length"; isolated = true) == 3
+            # The isolated world comes back after a navigation.
+            reload(tab)
+            @test evaluate(tab, "document.querySelectorAll('li').length"; isolated = true) == 3
+            @test inner_text(tab["li"]) == "Apples"
+        end
+    end
+end
+
 function locator_tests(tab)
     @testset "locators" begin
         @test length(tab["li"]) == 3
@@ -224,7 +340,7 @@ function locator_tests(tab)
         @test_throws r"nothing matches" evaluate(tab["#nope"], "el => 1")
         box = bounding_box(tab["#save"])
         @test box.width > 10 && box.height > 10
-        @test png_size(screenshot(tab["#save"])) == (round(Int, box.width), round(Int, box.height))
+        @test png_size(screenshot(tab["#save"]).data) == (round(Int, box.width), round(Int, box.height))
 
         click(tab["button" => "Save"]; human = false)
         @test evaluate(tab, "events.save") == 1
@@ -389,6 +505,17 @@ function passkey_tests(tab)
         @test ok == "public-key"
         @test passkeys(tab, id) == [(site = "localhost", user = "ada")]
         remove_authenticator(tab, id)
+    end
+end
+
+@testset "displays" begin
+    # A display of its own wins; without one, the desktop session's, if any.
+    withenv("DISPLAY" => ":99") do
+        @test Kuroko.desktop_display() == Dict{String,String}()
+    end
+    withenv("DISPLAY" => nothing) do
+        d = Kuroko.desktop_display()
+        @test d === nothing || haskey(d, "DISPLAY")
     end
 end
 

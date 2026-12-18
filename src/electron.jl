@@ -8,7 +8,7 @@ const ELECTRON_MAIN = joinpath(@__DIR__, "electron", "main.js")
 function launch(kind::Electron; profile = nothing, headless::Bool = !has_display(),
                 args = String[], timeout::Real = 60.0)
     dir, owns = profile_dir(kind, profile)
-    flags = String["--inspect=0", "--remote-debugging-port=0", "--user-data-dir=$dir"]
+    flags = String["--inspect=0", "--remote-debugging-port=0", "--user-data-dir=$dir", hidden_automation()]
     if Sys.islinux()
         # Electron_jll's chrome-sandbox is not setuid root, so Chromium's sandbox
         # can't start. Electron is for driving your own apps; for the open web
@@ -20,14 +20,14 @@ function launch(kind::Electron; profile = nothing, headless::Bool = !has_display
         headless && push!(flags, desktop_pointer())
     end
     append!(flags, args)
-    env = copy(ENV)
+    env = Dict{String,String}(ENV)
+    headless || merge!(env, window_display())
     delete!(env, "ELECTRON_RUN_AS_NODE")
     env["ELECTRON_DISABLE_SECURITY_WARNINGS"] = "true"
     process, log, urls = start_logged(`$(Electron_jll.electron_path) $flags $ELECTRON_MAIN`, dir; env)
     found = wait_for_urls(urls, (:browser, :node), process, log, timeout)
-    b = Browser(kind, Connection(found[:browser]), Connection(found[:node]), process, dir, owns, log, headless)
-    main_eval(b, "electron.app.whenReady().then(() => true)")
-    return b
+    b = Browser(kind, Connection(found[:browser]), Connection(found[:node]), process, dir, owns, log, headless, nothing)
+    return set_up!(b -> main_eval(b, "electron.app.whenReady().then(() => true)"), b)
 end
 
 """

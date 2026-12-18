@@ -54,8 +54,7 @@ end
 function emulate(t::Tab, ::Nothing)
     cdp(t, "Emulation.clearDeviceMetricsOverride")
     cdp(t, "Emulation.setTouchEmulationEnabled", (; enabled = false))
-    # An empty override is no override.
-    cdp(t, "Emulation.setUserAgentOverride", (; userAgent = ""))
+    restore_user_agent(t)
     return t
 end
 
@@ -141,6 +140,7 @@ passkeys(t::Tab, id::AbstractString) =
      for c in cdp(t, "WebAuthn.getCredentials", (; authenticatorId = id))["credentials"]
      if c["isResidentCredential"]]
 
+"Take the passkey device `id` from [`add_authenticator`](@ref) away again, with its passkeys."
 remove_authenticator(t::Tab, id::AbstractString) =
     (cdp(t, "WebAuthn.removeVirtualAuthenticator", (; authenticatorId = id)); nothing)
 

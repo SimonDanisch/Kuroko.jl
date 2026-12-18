@@ -21,9 +21,11 @@ end
 MouseTo(target; duration::Union{Nothing,Real} = nothing) =
     MouseTo(target, duration === nothing ? nothing : Float64(duration))
 
-"Click where the pointer is (`RightClick`, `MiddleClick` for the other buttons)."
+"Click the left button where the pointer is."
 struct LeftClick <: Interaction end
+"Click the right button where the pointer is."
 struct RightClick <: Interaction end
+"Click the middle button where the pointer is."
 struct MiddleClick <: Interaction end
 
 "Press the left button where the pointer is, until [`LeftUp`](@ref)."

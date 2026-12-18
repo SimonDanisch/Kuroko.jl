@@ -44,7 +44,10 @@ sleep_until(t::Float64) = (dt = t - time(); dt > 0.001 && sleep(dt); nothing)
 """
     move_mouse(tab, target; human = true, duration = nothing, pace = 1, rate = 60)
 
-Move the pointer to `target` (see [`point`](@ref)). A person's move is a curve
+Move the pointer to `target`: a point `(x, y)` in the page's CSS pixels, a CSS
+selector, a `selector => text` pair or a [`Locator`](@ref), whose element is
+aimed at somewhere around its middle (scrolled into view first; an error says
+when something covers it). A person's move is a curve
 travelled in `duration` seconds (by default what Fitts' law gives the distance,
 times `pace`), sent as `rate` moves a second; `human = false` jumps there.
 """
@@ -75,16 +78,21 @@ hold_time(p::Tab) = 0.05 + 0.06 * rand(p.rng)
 
 """
     mouse_down(tab; button = :left, count = 1)
-    mouse_up(tab; button = :left, count = 1)
 
-Press or release a mouse button (`:left`, `:right`, `:middle`) where the pointer
-is. `count` is the click count: 2 for the second click of a double click.
+Press a mouse button (`:left`, `:right`, `:middle`) where the pointer is, until
+[`mouse_up`](@ref). `count` is the click count: 2 for the second click of a
+double click.
 """
 function mouse_down(p::Tab; button::Symbol = :left, count::Integer = 1)
     p.buttons |= button_bit(button)
     return mouse_event(p, "mousePressed", p.mouse; button, count)
 end
 
+"""
+    mouse_up(tab; button = :left, count = 1)
+
+Release the mouse button that [`mouse_down`](@ref) pressed.
+"""
 function mouse_up(p::Tab; button::Symbol = :left, count::Integer = 1)
     p.buttons &= ~button_bit(button)
     return mouse_event(p, "mouseReleased", p.mouse; button, count)
@@ -218,10 +226,10 @@ end
 
 """
     key_down(tab, key)
-    key_up(tab, key)
 
-Press or release one key: a character (`"a"`) or a name (`"Shift"`, `"Enter"`,
-`"ArrowLeft"`, ...). A held modifier applies to the keys and clicks that follow.
+Press one key, until [`key_up`](@ref): a character (`"a"`) or a name
+(`"Shift"`, `"Enter"`, `"ArrowLeft"`, ...). A held modifier applies to the keys
+and clicks that follow.
 """
 function key_down(p::Tab, name::AbstractString)
     k = key_named(name)
@@ -229,6 +237,11 @@ function key_down(p::Tab, name::AbstractString)
     return key_event(p, "keyDown", k)
 end
 
+"""
+    key_up(tab, key)
+
+Release a key that [`key_down`](@ref) pressed.
+"""
 function key_up(p::Tab, name::AbstractString)
     k = key_named(name)
     p.modifiers &= ~get(MODIFIER_BITS, k.key, 0)

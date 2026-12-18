@@ -34,8 +34,9 @@ struct ConsoleLog
     lock::ReentrantLock
     messages::Vector{ConsoleMessage}
     url::Base.RefValue{String}     # the page's address, for the messages' `url`
+    recording::Bool                # the console itself, or only the dialogs
 end
-ConsoleLog() = ConsoleLog(ReentrantLock(), ConsoleMessage[], Ref(""))
+ConsoleLog(recording::Bool) = ConsoleLog(ReentrantLock(), ConsoleMessage[], Ref(""), recording)
 
 Base.push!(log::ConsoleLog, m::ConsoleMessage) = (@lock log.lock push!(log.messages, m); log)
 
@@ -99,13 +100,16 @@ end
     console_messages(tab; level = :debug, clear = false) -> Vector{ConsoleMessage}
 
 What the tab's pages logged at `level` or above (`:debug`, `:log`, `:info`,
-`:warning`, `:error`), oldest first. `clear = true` also forgets everything
+`:warning`, `:error`), oldest first, for a tab that records its console (see
+[`attach`](@ref)). `clear = true` also forgets everything
 logged so far, so a test can check each step on its own:
 
     @test isempty(console_messages(tab; level = :warning, clear = true))
 """
 function console_messages(t; level::Symbol = :debug, clear::Bool = false)
     level in LEVELS || throw(ArgumentError("level must be one of $(LEVELS)"))
+    t.console.recording || error("$t does not record its console: open it with `console = true` ",
+                                 "(which its pages can notice)")
     floor = findfirst(==(level), LEVELS)
     log = t.console
     return @lock log.lock begin

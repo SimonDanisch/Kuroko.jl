@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Kuroko demo</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         font: 16px system-ui, sans-serif; background: #eef1f6; color: #1f2430; }
+  form { background: white; padding: 28px 32px; border-radius: 12px; width: 360px;
+         box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08); display: grid; gap: 14px; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  label { display: grid; gap: 4px; font-size: 14px; color: #4a5263; }
+  input, select { font: inherit; padding: 8px 10px; border: 1px solid #c9cfdb; border-radius: 6px; }
+  .check { display: flex; gap: 8px; align-items: center; }
+  button { font: inherit; padding: 10px; border: 0; border-radius: 6px; background: #3a6df0;
+           color: white; cursor: pointer; }
+  button:hover { background: #2f5bd0; }
+  #result { min-height: 1.4em; margin: 0; font-weight: 600; color: #1b7f4b; }
+</style>
+</head>
+<body>
+  <form id="signup">
+    <h1>Join the newsletter</h1>
+    <label>Name <input id="name" autocomplete="off"></label>
+    <label>Email <input id="email" type="email" autocomplete="off"></label>
+    <label>Topic
+      <select id="topic">
+        <option>Plotting</option><option>Web apps</option><option>GPU computing</option>
+      </select>
+    </label>
+    <label class="check"><input id="weekly" type="checkbox"> Every week</label>
+    <button type="submit">Sign up</button>
+    <p id="result" role="status"></p>
+  </form>
+  <script>
+    document.getElementById('signup').addEventListener('submit', e => {
+      e.preventDefault();
+      const name = document.getElementById('name').value || 'stranger';
+      const topic = document.getElementById('topic').value;
+      document.getElementById('result').textContent = `Welcome, ${name}! ${topic} news is on its way.`;
+    });
+  </script>
+</body>
+</html>

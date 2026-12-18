@@ -103,6 +103,29 @@ windows hang there on screenshots.
 """
 has_display() = !Sys.islinux() || !isempty(get(ENV, "DISPLAY", ""))
 
+# The display variables of the desktop a person is logged in to on this
+# machine, for a process started outside that session (a service, an agent's
+# worker): the ones the session gave systemd. Empty when this process has a
+# display itself, `nothing` when there is no desktop.
+function desktop_display()
+    has_display() && return Dict{String,String}()
+    Sys.which("systemctl") === nothing && return nothing
+    vars = Dict{String,String}()
+    for line in eachline(ignorestatus(`systemctl --user show-environment`))
+        key, value = split(line, '='; limit = 2)
+        key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY") && (vars[String(key)] = String(value))
+    end
+    return haskey(vars, "DISPLAY") ? vars : nothing
+end
+
+# What a browser with a window needs added to its environment.
+function window_display()
+    vars = desktop_display()
+    vars === nothing && error("headless = false needs a display, and there is none: no DISPLAY, ",
+                              "and no desktop session on this machine that systemd knows of")
+    return vars
+end
+
 """
     Browser
 
@@ -118,6 +141,9 @@ mutable struct Browser
     owns_profile::Bool                    # a temporary profile, deleted on close
     log::String                           # the browser's output
     headless::Bool
+    # Every tab's `Emulation.setUserAgentOverride`: the user agent of the
+    # browser with a window, for a headless one (see `learn_user_agent`).
+    user_agent::Union{Nothing,Dict{String,Any}}
 end
 
 Base.show(io::IO, b::Browser) =
@@ -169,6 +195,15 @@ between runs (a name, or a folder); without one the browser gets a fresh
 profile that is deleted on `close`. `headless` runs it without any window;
 without a display that is the only way. `args` are extra command-line flags.
 With `f`, the browser is closed when `f(browser)` returns.
+
+`headless = false` opens windows: on this process's display, or else on the
+desktop of the person logged in to this machine (for a process started
+outside their session, such as a service or an agent's worker). That is how a
+person takes over: logging in once into a kept `profile`, solving a check.
+
+Pages see a person's browser: no `navigator.webdriver`, a mouse that hovers,
+and, headless, the user agent the browser has with a window (learned from it
+once per version, which takes one extra start).
 """
 launch(; kwargs...) = launch(Electron(); kwargs...)
 
@@ -183,21 +218,105 @@ end
 
 function launch(kind::Chromium; profile = nothing, headless::Bool = !has_display(),
                 args = String[], window = (1280, 800), timeout::Real = 60.0)
+    start(extra...) = start_chromium(kind, profile, headless, [args; extra...], window, timeout)
+    (headless && !any(startswith("--user-agent="), args)) || return start()
+    known = known_user_agent(kind)
+    if known !== nothing
+        b = start("--user-agent=" * known["userAgent"])
+        browser_version(b) == known["version"] && return set_up!(b -> b.user_agent = tab_user_agent(known), b)
+        close(b)                              # updated since: learn the new version
+    end
+    b = start()
+    learned = try
+        learn_user_agent(b)
+    finally
+        close(b)
+    end
+    remember_user_agent!(kind, learned)
+    b = start("--user-agent=" * learned["userAgent"])
+    return set_up!(b -> b.user_agent = tab_user_agent(learned), b)
+end
+
+function start_chromium(kind::Chromium, profile, headless::Bool, args, window, timeout::Real)
     dir, owns = profile_dir(kind, profile)
     # No automation switches: what a person's browser runs with, plus the port.
     flags = ["--remote-debugging-port=0", "--user-data-dir=$dir", "--no-first-run",
-             "--no-default-browser-check", "--window-size=$(window[1]),$(window[2])"]
+             "--no-default-browser-check", "--window-size=$(window[1]),$(window[2])", hidden_automation()]
     headless && push!(flags, "--headless", desktop_pointer())
     append!(flags, args)
     push!(flags, "about:blank")
-    process, log, urls = start_logged(`$(kind.cmd) $flags`, dir)
+    env = headless ? nothing : merge(Dict{String,String}(ENV), window_display())
+    process, log, urls = start_logged(`$(kind.cmd) $flags`, dir; env)
     found = wait_for_urls(urls, (:browser,), process, log, timeout)
-    return Browser(kind, Connection(found[:browser]), nothing, process, dir, owns, log, headless)
+    return Browser(kind, Connection(found[:browser]), nothing, process, dir, owns, log, headless, nothing)
 end
 
 # Headless, the browser finds no mouse, so its pages see a touch device:
 # `(hover: none)`, no fine pointer. They should see the desktop a person uses.
 desktop_pointer() = "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"
+
+# A browser with a debugging port tells its pages it is automated
+# (`navigator.webdriver`); a person's browser does not.
+hidden_automation() = "--disable-blink-features=AutomationControlled"
+
+# Headless, a Chromium calls itself `HeadlessChrome` in its user agent, in
+# pages and workers alike, and only its `--user-agent` flag reaches them all.
+# That flag also empties the client hints (`navigator.userAgentData`), so
+# every tab gets them back with an override (`Browser.user_agent`); service
+# and shared workers keep them empty. Name and hints are the browser's own,
+# learned from one start without the flag per browser version, and kept in
+# Kuroko's data folder.
+function learn_user_agent(b::Browser)
+    version = cdp(b, "Browser.getVersion")
+    # The hints exist only in a secure context, which the browser's start
+    # page (about:blank) is not; a page of its own is.
+    hints = new_tab(b; url = "chrome://version/", console = false) do t
+        evaluate(t, """navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness',
+            'brands', 'fullVersionList', 'mobile', 'model', 'platform', 'platformVersion', 'wow64'])""")
+    end
+    return Dict{String,Any}("version" => product_version(version["product"]),
+                            "userAgent" => replace(version["userAgent"], "HeadlessChrome/" => "Chrome/"),
+                            "userAgentMetadata" => hints)
+end
+
+# "HeadlessChrome/158.0.8127.108", or "Chrome/..." with a `--user-agent`.
+product_version(product::AbstractString) = String(last(split(product, '/')))
+browser_version(b::Browser) = product_version(cdp(b, "Browser.getVersion")["product"])
+
+tab_user_agent(known) =
+    Dict{String,Any}("userAgent" => known["userAgent"], "userAgentMetadata" => known["userAgentMetadata"])
+
+user_agents_file(kind::Chromium) = joinpath(profile_root(kind), "user-agents.json")
+user_agent_key(kind::Chromium) = join(kind.cmd.exec, ' ')
+
+function known_user_agent(kind::Chromium)
+    file = user_agents_file(kind)
+    isfile(file) || return nothing
+    return get(JSON.parsefile(file), user_agent_key(kind), nothing)
+end
+
+function remember_user_agent!(kind::Chromium, learned::Dict{String,Any})
+    file = user_agents_file(kind)
+    known = isfile(file) ? Dict{String,Any}(JSON.parsefile(file)) : Dict{String,Any}()
+    known[user_agent_key(kind)] = learned
+    mkpath(dirname(file))
+    # Written whole, then moved into place: a reader never sees half of it.
+    part = "$file.$(getpid())"
+    write(part, JSON.json(known))
+    mv(part, file; force = true)
+    return learned
+end
+
+# Finish starting `b`; if that fails, the browser is stopped, not left running.
+function set_up!(f::Function, b::Browser)
+    try
+        f(b)
+    catch
+        close(b)
+        rethrow()
+    end
+    return b
+end
 
 # Start `cmd` with its output in `<dir>/kuroko.log`, watching it for the CDP
 # websockets it announces (`urls`: :browser and, for Electron, :node).
@@ -253,7 +372,7 @@ its `http://127.0.0.1:<port>` or its `ws://…/devtools/browser/…` websocket.
 function Browser(url::AbstractString)
     ws = startswith(url, "ws") ? String(url) :
          String(JSON.parse(String(HTTP.get(rstrip(url, '/') * "/json/version").body))["webSocketDebuggerUrl"])
-    return Browser(nothing, Connection(ws), nothing, nothing, "", false, "", false)
+    return Browser(nothing, Connection(ws), nothing, nothing, "", false, "", false, nothing)
 end
 
 """

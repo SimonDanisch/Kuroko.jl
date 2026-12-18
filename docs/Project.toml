@@ -1,0 +1,11 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+GLMakie = "e9467ef8-e4e7-5192-8a1a-b1aee30e663a"
+Kuroko = "d5b3b310-303f-4b53-bad6-cb73cdef92b5"
+
+[sources]
+Kuroko = {path = ".."}
+
+[compat]
+Documenter = "1"
+GLMakie = "0.13"
