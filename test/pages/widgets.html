@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; padding: 10px; font: 16px sans-serif; height: 2500px; }
+  #touchpad { width: 300px; height: 200px; background: #ddf; touch-action: none; }
+  .gone { display: none; }
+</style>
+</head>
+<body>
+  <ul id="list"><li>Apples</li><li>Bananas <b>ripe</b></li><li>Total: 3</li></ul>
+  <div class="card"><span>Save</span></div>
+  <button id="save">Save</button>
+  <button class="gone">Save hidden</button>
+  <button id="late">Late</button>
+  <input id="name" value="old">
+  <div id="editable" contenteditable="true">old text</div>
+  <select id="fruit"><option value="a">Apple</option><option value="b">Banana</option></select>
+  <a id="data" data-x="42">link</a>
+  <div id="later"></div>
+  <div id="touchpad"></div>
+  <script>
+    window.events = {save: 0, inputs: [], changes: [], touches: [], pointers: []};
+    const ev = window.events;
+    document.getElementById('save').addEventListener('click', e => ev.save++);
+    document.getElementById('name').addEventListener('input', e => ev.inputs.push({trusted: e.isTrusted, value: e.target.value}));
+    document.getElementById('fruit').addEventListener('change', e => ev.changes.push(e.target.value));
+    const pad = document.getElementById('touchpad');
+    for (const type of ['touchstart', 'touchend'])
+      pad.addEventListener(type, e => ev.touches.push({type, trusted: e.isTrusted}));
+    pad.addEventListener('pointerdown', e => ev.pointers.push(e.pointerType));
+    // Its handler comes late, as with a framework that wires it after mounting.
+    setTimeout(() => document.getElementById('late').addEventListener('click', () => window.armed = true), 400);
+    console.log('hello', 42, {a: 1});
+    console.warn('careful');
+  </script>
+</body>
+</html>

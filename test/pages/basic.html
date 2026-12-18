@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 16px sans-serif; height: 3000px; }
+  #button { position: absolute; left: 100px; top: 100px; width: 120px; height: 40px; }
+  #text { position: absolute; left: 100px; top: 200px; width: 300px; }
+  #covered { position: absolute; left: 500px; top: 100px; width: 100px; height: 40px; }
+  #overlay { position: absolute; left: 480px; top: 80px; width: 160px; height: 80px; background: rgba(0,0,0,0.2); }
+  #hidden { display: none; }
+  #pad { position: absolute; left: 100px; top: 300px; width: 400px; height: 100px; background: #eee; touch-action: none; }
+  #far { position: absolute; left: 100px; top: 2500px; width: 120px; height: 40px; }
+</style>
+</head>
+<body>
+  <button id="button">Click me</button>
+  <form id="form"><input id="text" autocomplete="off"></form>
+  <button id="covered">Under</button>
+  <div id="overlay"></div>
+  <div id="hidden">hidden</div>
+  <div id="pad"></div>
+  <button id="far">Far away</button>
+  <script>
+    window.log = {clicks: [], moves: 0, keys: [], submits: 0, wheels: [], pad: []};
+    const log = window.log;
+    document.getElementById('button').addEventListener('click', e =>
+      log.clicks.push({trusted: e.isTrusted, x: e.clientX, y: e.clientY, detail: e.detail}));
+    document.getElementById('far').addEventListener('click', e => log.clicks.push({far: true, trusted: e.isTrusted}));
+    document.addEventListener('mousemove', () => log.moves++);
+    document.addEventListener('keydown', e => log.keys.push({key: e.key, code: e.code, shift: e.shiftKey, trusted: e.isTrusted}));
+    document.getElementById('form').addEventListener('submit', e => { e.preventDefault(); log.submits++; });
+    document.addEventListener('wheel', e => log.wheels.push({dy: e.deltaY, trusted: e.isTrusted}), {passive: true});
+    const pad = document.getElementById('pad');
+    for (const type of ['pointerdown', 'pointerup'])
+      pad.addEventListener(type, e => log.pad.push({type, x: e.clientX, y: e.clientY, trusted: e.isTrusted}));
+  </script>
+</body>
+</html>

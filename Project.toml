@@ -1,0 +1,37 @@
+name = "Kuroko"
+uuid = "d5b3b310-303f-4b53-bad6-cb73cdef92b5"
+version = "0.1.0"
+authors = ["SimonDanisch <sdanisch@protonmail.com>"]
+
+[deps]
+Base64 = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
+Electron_jll = "a46fd3cf-b2b0-5367-b5a0-4facf7960654"
+FFMPEG_jll = "b22a6f82-2f65-5046-a5b2-351ab43fb4e5"
+HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+
+[weakdeps]
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+
+[extensions]
+KurokoMakieExt = "Makie"
+
+[compat]
+Base64 = "1"
+Electron_jll = "38.2, 39, 40, 41, 42, 43"
+FFMPEG_jll = "8, 9"
+HTTP = "2.11"
+GLMakie = "0.13"
+JSON = "1.8"
+Makie = "0.24"
+Random = "1"
+julia = "1.11"
+Test = "1"
+
+[extras]
+GLMakie = "e9467ef8-e4e7-5192-8a1a-b1aee30e663a"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["GLMakie", "Test"]
