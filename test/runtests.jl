@@ -519,6 +519,18 @@ end
     end
 end
 
+@testset "a browser that does not start says why" begin
+    # What Edge and Chromium print on a CI runner whose AppArmor blocks their sandbox.
+    log = joinpath(mktempdir(), "kuroko.log")
+    write(log, "FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:172] The SUID sandbox helper binary was found\n")
+    @test occursin("kernel.apparmor_restrict_unprivileged_userns=0", Kuroko.sandbox_hint(log))
+    write(log, "#12 0x55d16adfa842 content::ZygoteHostImpl::Init()\n")
+    @test occursin("--no-sandbox", Kuroko.sandbox_hint(log))
+    write(log, "bind() failed: Address already in use\n")
+    @test Kuroko.sandbox_hint(log) == ""
+    @test Kuroko.sandbox_hint(joinpath(dirname(log), "missing.log")) == ""
+end
+
 server = serve_pages()
 root = "http://127.0.0.1:$(HTTP.port(server))"
 try

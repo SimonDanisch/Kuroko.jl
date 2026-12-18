@@ -8,7 +8,8 @@ const ELECTRON_MAIN = joinpath(@__DIR__, "electron", "main.js")
 function launch(kind::Electron; profile = nothing, headless::Bool = !has_display(),
                 args = String[], timeout::Real = 60.0)
     dir, owns = profile_dir(kind, profile)
-    flags = String["--inspect=0", "--remote-debugging-port=0", "--user-data-dir=$dir", hidden_automation()]
+    flags = String["--inspect=0", "--remote-debugging-port=0", "--user-data-dir=$dir", hidden_automation(),
+                   software_webgl()]
     if Sys.islinux()
         # Electron_jll's chrome-sandbox is not setuid root, so Chromium's sandbox
         # can't start. Electron is for driving your own apps; for the open web

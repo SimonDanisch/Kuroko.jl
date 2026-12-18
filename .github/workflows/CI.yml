@@ -22,7 +22,9 @@ jobs:
         with:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
-      # GLMakie (the Makie extension's tests) needs a display; Electron and Chrome run headless.
+      # GLMakie (the Makie extension's tests) needs a display.
       - run: sudo apt-get update && sudo apt-get install -y xvfb
+      # Ubuntu 24.04's AppArmor keeps the runner's Edge and Chromium from starting their sandbox.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: julia-actions/julia-buildpkg@v1
       - run: xvfb-run -s '-screen 0 1280x1024x24' julia --project -e 'using Pkg; Pkg.test()'

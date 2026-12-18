@@ -241,7 +241,8 @@ function start_chromium(kind::Chromium, profile, headless::Bool, args, window, t
     dir, owns = profile_dir(kind, profile)
     # No automation switches: what a person's browser runs with, plus the port.
     flags = ["--remote-debugging-port=0", "--user-data-dir=$dir", "--no-first-run",
-             "--no-default-browser-check", "--window-size=$(window[1]),$(window[2])", hidden_automation()]
+             "--no-default-browser-check", "--window-size=$(window[1]),$(window[2])", hidden_automation(),
+             software_webgl()]
     headless && push!(flags, "--headless", desktop_pointer())
     append!(flags, args)
     push!(flags, "about:blank")
@@ -258,6 +259,11 @@ desktop_pointer() = "--blink-settings=primaryHoverType=2,availableHoverTypes=2,p
 # A browser with a debugging port tells its pages it is automated
 # (`navigator.webdriver`); a person's browser does not.
 hidden_automation() = "--disable-blink-features=AutomationControlled"
+
+# WebGL where the GPU can't be used (a server, CI, Xvfb): Chromium 137 and later
+# no longer fall back to SwiftShader, its CPU renderer, unless allowed. Makie
+# and other WebGL apps need it; with a usable GPU it changes nothing.
+software_webgl() = "--enable-unsafe-swiftshader"
 
 # Headless, a Chromium calls itself `HeadlessChrome` in its user agent, in
 # pages and workers alike, and only its `--user-agent` flag reaches them all.
@@ -353,7 +359,7 @@ function wait_for_urls(urls::Channel, wanted, process, log, timeout)
             # The output ended (the browser exited) or nothing came in time.
             error("the browser did not start: ",
                   e isa WaitTimeout ? "no CDP websocket within $timeout s" : "it exited ($(process.exitcode))",
-                  ". Its output, $log:\n", log_tail(log))
+                  ". Its output, $log:\n", log_tail(log), sandbox_hint(log))
         end
         found[pair.first] = pair.second
     end
@@ -361,6 +367,16 @@ function wait_for_urls(urls::Channel, wanted, process, log, timeout)
 end
 
 log_tail(log; lines = 30) = isfile(log) ? join(last(readlines(log), lines), '\n') : "(no log)"
+
+# Chromium's sandbox needs user namespaces, or a setuid helper. Ubuntu 23.10
+# and later allow them only to programs with an AppArmor profile, which a
+# browser installed by hand or on a CI runner may lack.
+sandbox_hint(log) =
+    isfile(log) && occursin(r"sandbox|Zygote", read(log, String)) ?
+    "\n\nIts sandbox could not start. On Ubuntu 23.10 and later, AppArmor gives the user namespaces " *
+    "it needs only to browsers with a profile: allow them with " *
+    "`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or pass `args = [\"--no-sandbox\"]` " *
+    "where the pages are your own." : ""
 
 """
     Browser(url) -> Browser
