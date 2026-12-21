@@ -57,6 +57,8 @@
         if (e.pointerType === 'mouse') showCursor(e.clientX, e.clientY);
         else if (e.pointerType === 'touch') place(finger, e.clientX, e.clientY);
     }, opts);
+    // During a drag and drop the page gets drag events instead of pointer ones.
+    addEventListener('dragover', e => showCursor(e.clientX, e.clientY), opts);
     addEventListener('pointerdown', e => {
         if (e.pointerType === 'mouse') {
             showCursor(e.clientX, e.clientY);
@@ -74,6 +76,7 @@
     };
     addEventListener('pointerup', up, opts);
     addEventListener('pointercancel', up, opts);
+    for (const type of ['drop', 'dragend']) addEventListener(type, () => cursor.classList.remove('down'), opts);
 
     // Shortcuts and keys that move or confirm get a chip; what is typed shows
     // in the page itself.

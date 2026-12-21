@@ -41,8 +41,9 @@ Reading: [`inner_text`](@ref), [`inner_texts`](@ref), [`inner_html`](@ref),
 
 Acting: [`click`](@ref), [`fill!`](@ref) (sets the text at once),
 [`type_text`](@ref) (key by key), [`press`](@ref), [`select_option`](@ref),
-[`focus`](@ref), [`scroll_into_view`](@ref), [`drag`](@ref), [`wheel`](@ref).
-Points work too: `click(tab, (120, 80))`, and
+[`focus`](@ref), [`scroll_into_view`](@ref), [`drag`](@ref) (a real HTML5
+drag, so drop targets get their events), [`drop_files`](@ref) (files from disk,
+dropped as from a file manager), [`wheel`](@ref). Points work too: `click(tab, (120, 80))`, and
 `click(tab, relative_pos(tab["#slider"], (0.8, 0.5)))` clicks at 80% of a slider.
 
 ## Waiting

@@ -10,6 +10,8 @@
   #overlay { position: absolute; left: 480px; top: 80px; width: 160px; height: 80px; background: rgba(0,0,0,0.2); }
   #hidden { display: none; }
   #pad { position: absolute; left: 100px; top: 300px; width: 400px; height: 100px; background: #eee; touch-action: none; }
+  #card { position: absolute; left: 600px; top: 300px; width: 80px; height: 40px; background: #cde; }
+  #bin { position: absolute; left: 600px; top: 450px; width: 150px; height: 80px; background: #edc; }
   #far { position: absolute; left: 100px; top: 2500px; width: 120px; height: 40px; }
 </style>
 </head>
@@ -20,9 +22,11 @@
   <div id="overlay"></div>
   <div id="hidden">hidden</div>
   <div id="pad"></div>
+  <div id="card" draggable="true">card</div>
+  <div id="bin"></div>
   <button id="far">Far away</button>
   <script>
-    window.log = {clicks: [], moves: 0, keys: [], submits: 0, wheels: [], pad: []};
+    window.log = {clicks: [], moves: 0, keys: [], submits: 0, wheels: [], pad: [], dnd: []};
     const log = window.log;
     document.getElementById('button').addEventListener('click', e =>
       log.clicks.push({trusted: e.isTrusted, x: e.clientX, y: e.clientY, detail: e.detail}));
@@ -34,6 +38,17 @@
     const pad = document.getElementById('pad');
     for (const type of ['pointerdown', 'pointerup'])
       pad.addEventListener(type, e => log.pad.push({type, x: e.clientX, y: e.clientY, trusted: e.isTrusted}));
+    // HTML drag and drop: the card carries text to the bin.
+    const card = document.getElementById('card'), bin = document.getElementById('bin');
+    card.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', 'the card'); log.dnd.push({type: 'dragstart'}); });
+    card.addEventListener('dragend', e => log.dnd.push({type: 'dragend'}));
+    bin.addEventListener('dragenter', e => { e.preventDefault(); log.dnd.push({type: 'dragenter'}); });
+    bin.addEventListener('dragover', e => { e.preventDefault(); if (log.dnd.at(-1).type !== 'dragover') log.dnd.push({type: 'dragover'}); });
+    bin.addEventListener('drop', e => {
+      e.preventDefault();
+      log.dnd.push({type: 'drop', text: e.dataTransfer.getData('text/plain'), x: e.clientX, y: e.clientY,
+                    ctrl: e.ctrlKey, trusted: e.isTrusted});
+    });
   </script>
 </body>
 </html>

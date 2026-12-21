@@ -58,6 +58,7 @@ move_mouse
 mouse_down
 mouse_up
 drag
+drop_files
 wheel
 press
 type_text

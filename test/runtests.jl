@@ -127,6 +127,28 @@ function browser_tests(browser, root)
             @test all(e -> e["trusted"], pad)
         end
 
+        @testset "drag and drop" begin
+            # Something draggable is carried by the browser's own drag and drop.
+            drag(p, "#card", "#bin")
+            dnd = log_of(p)["dnd"]
+            types = [e["type"] for e in dnd]
+            @test types[1:4] == ["dragstart", "dragenter", "dragover", "drop"]
+            drop = dnd[4]
+            @test drop["text"] == "the card" && drop["trusted"] && !drop["ctrl"]
+            @test 600 <= drop["x"] <= 750 && 450 <= drop["y"] <= 530
+            # With Control held, and without a person's pace.
+            evaluate(p, "log.dnd.length = 0, true")
+            key_down(p, "Control")
+            drag(p, "#card", "#bin"; human = false)
+            key_up(p, "Control")
+            drops = filter(e -> e["type"] == "drop", log_of(p)["dnd"])
+            @test length(drops) == 1 && drops[1]["ctrl"]
+            # A pointer drag of something not draggable stays a pointer drag.
+            evaluate(p, "log.pad.length = 0, true")
+            drag(p, (150, 350), (450, 350); human = false)
+            @test [e["type"] for e in log_of(p)["pad"]] == ["pointerdown", "pointerup"]
+        end
+
         @testset "screenshot" begin
             png = screenshot(p)
             @test png.data[1:8] == UInt8[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]

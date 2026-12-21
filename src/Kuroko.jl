@@ -89,7 +89,7 @@ export add_init_script, remove_init_script
 export Locator, snapshot, Snapshot, inner_text, inner_texts, inner_html, input_value, attribute, bounding_box, isvisible
 export focus, scroll_into_view, select_option, click_until, relative_pos
 export ConsoleMessage, console_messages
-export move_mouse, mouse_down, mouse_up, click, drag, wheel, key_down, key_up, press, type_text
+export move_mouse, mouse_down, mouse_up, click, drag, drop_files, wheel, key_down, key_up, press, type_text
 export Device, phone, tablet, emulate, tap, swipe, add_authenticator, passkeys, remove_authenticator, trace
 export show_overlay, hide_overlay, caption, Screencast, screencast, pause, resume
 export Interaction, MouseTo, LeftClick, RightClick, MiddleClick, LeftDown, LeftUp, Click, Drag, Scroll

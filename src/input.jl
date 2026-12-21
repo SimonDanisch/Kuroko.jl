@@ -18,8 +18,15 @@ point(::Tab, xy::Tuple{Real,Real}; human::Bool = true) = (Float64(xy[1]), Float6
 const BUTTONS = (left = 1, right = 2, middle = 4)
 button_bit(b::Symbol) = getfield(BUTTONS, b)
 
+# A move with a button held names that button, as a real mouse's does in
+# Chromium: without it, holding the button on something `draggable` and moving
+# starts no drag.
+held_button(p::Tab) = p.buttons & BUTTONS.left != 0 ? :left : p.buttons & BUTTONS.right != 0 ? :right :
+                      p.buttons & BUTTONS.middle != 0 ? :middle : :none
+
 function mouse_event(p::Tab, type::AbstractString, xy::Tuple{Float64,Float64};
-                     button::Symbol = :none, count::Integer = 0, dx::Real = 0, dy::Real = 0)
+                     button::Symbol = type == "mouseMoved" ? held_button(p) : :none, count::Integer = 0,
+                     dx::Real = 0, dy::Real = 0)
     params = Dict{String,Any}("type" => type, "x" => xy[1], "y" => xy[2], "button" => String(button),
                               "buttons" => p.buttons, "clickCount" => count, "modifiers" => p.modifiers)
     type == "mouseWheel" && (params["deltaX"] = dx; params["deltaY"] = dy)
@@ -54,9 +61,20 @@ times `pace`), sent as `rate` moves a second; `human = false` jumps there.
 function move_mouse(p::Tab, target; human::Bool = true, duration = nothing, pace::Real = 1.0,
                     rate::Real = 60)
     to = point(p, target; human)
+    follow_path(p, mouse_path(p, to; human, duration, pace, rate)) do xy
+        mouse_event(p, "mouseMoved", xy)
+    end
+    return p
+end
+
+# The points a move from where the pointer is to `to` passes, each with the
+# time after the start it is reached at: a person's curve (see `move_mouse`),
+# or one jump.
+function mouse_path(p::Tab, to::Tuple{Float64,Float64}; human::Bool = true, duration = nothing,
+                    pace::Real = 1.0, rate::Real = 60)
     from = p.mouse
     distance = hypot((to .- from)...)
-    (!human || distance < 1) && return mouse_event(p, "mouseMoved", to)
+    (!human || distance < 1) && return [(to, 0.0)]
     T = duration === nothing ? pace * fitts(distance, 40) * (0.85 + 0.3 * rand(p.rng)) : Float64(duration)
     # The curve bows to one side, by up to a fifth of the distance (80 px at most).
     normal = (-(to[2] - from[2]), to[1] - from[1]) ./ distance
@@ -64,13 +82,16 @@ function move_mouse(p::Tab, target; human::Bool = true, duration = nothing, pace
     c1 = from .+ 0.3 .* (to .- from) .+ bow() .* normal
     c2 = from .+ 0.7 .* (to .- from) .+ bow() .* normal
     n = max(2, ceil(Int, T * rate))
+    return [(i == n ? to : Float64.(Tuple(bezier(from, c1, c2, to, min_jerk(i / n)))), T * i / n) for i in 1:n]
+end
+
+# Call `step(xy)` for each point of `path`, at its time.
+function follow_path(step, p::Tab, path)
     t0 = time()
-    for i in 1:n
-        xy = i == n ? to : bezier(from, c1, c2, to, min_jerk(i / n))
-        mouse_event(p, "mouseMoved", (Float64(xy[1]), Float64(xy[2])))
-        sleep_until(t0 + T * i / n)
+    for (xy, t) in path
+        step(xy)
+        sleep_until(t0 + t)
     end
-    return p
 end
 
 # How long a person holds a button down, and pauses between clicks.
@@ -117,16 +138,83 @@ end
 """
     drag(tab, from, to; human = true, duration = nothing)
 
-Press at `from`, move to `to` with the button held, and release there.
+Press at `from`, move to `to` with the button held, and release there. A drag
+of something `draggable` (HTML drag and drop: files in a list, cards on a
+board) is the browser's own, carried to `to` as drag events: the page sees
+`dragstart`, `dragenter`, `dragover` along the way and `drop` at `to`. Hold
+Control or Shift (with [`key_down`](@ref)) for a copy or move drag.
 """
 function drag(p::Tab, from, to; human::Bool = true, duration = nothing)
     move_mouse(p, from; human)
-    mouse_down(p)
-    human && sleep(hold_time(p))
-    # A drag is slower than a free move: the hand is careful with something held.
-    move_mouse(p, to; human, duration, pace = 1.6)
-    human && sleep(hold_time(p))
-    mouse_up(p)
+    target = point(p, to; human)
+    # Protocol input can't carry on a drag the browser starts itself: with
+    # drags intercepted, Chromium hands it over (`Input.dragIntercepted`, with
+    # what is dragged) and the rest of the way is sent as drag events.
+    cdp(p, "Input.setInterceptDrags", Dict("enabled" => true))
+    intercepted = EventWaiter(p, "Input.dragIntercepted")
+    try
+        mouse_down(p)
+        human && sleep(hold_time(p))
+        # A drag is slower than a free move: the hand is careful with something held.
+        path = mouse_path(p, target; human, duration, pace = 1.6)
+        data = nothing
+        follow_path(p, path) do xy
+            if data === nothing
+                mouse_event(p, "mouseMoved", xy)
+                isready(intercepted.events) && (data = take!(intercepted.events)["data"]; drag_event(p, "dragEnter", xy, data))
+            else
+                drag_event(p, "dragOver", xy, data)
+            end
+        end
+        if data === nothing
+            # A drag the browser starts at the last step is handed over a
+            # moment later; a plain pointer drag never is.
+            timedwait(() -> isready(intercepted.events), 0.25; pollint = 0.01) === :ok &&
+                (data = take!(intercepted.events)["data"]; drag_event(p, "dragEnter", target, data))
+        end
+        human && sleep(hold_time(p))
+        if data !== nothing
+            drag_event(p, "dragOver", target, data)
+            drag_event(p, "drop", target, data)
+        end
+        mouse_up(p)
+    finally
+        close(intercepted)
+        cdp(p, "Input.setInterceptDrags", Dict("enabled" => false))
+    end
+    return p
+end
+
+"""
+    drop_files(tab, target, files; human = true)
+
+Drop `files` (paths on this computer) onto `target`, as if dragged there from
+the file manager: the page gets `dragenter`, `dragover` along the way and a
+`drop` whose `dataTransfer.files` are those files, readable like a picked
+file. Holding Control or Shift (with [`key_down`](@ref)) shows in the events.
+"""
+function drop_files(p::Tab, target, files::AbstractVector{<:AbstractString}; human::Bool = true)
+    to = point(p, target; human)
+    for f in files
+        isfile(f) || throw(ArgumentError("$f is not a file"))
+    end
+    # A drag from outside the page: no element of it started the drag.
+    data = Dict{String,Any}("items" => Any[], "files" => [abspath(f) for f in files],
+                            "dragOperationsMask" => 1)    # copy
+    entered = false
+    follow_path(p, mouse_path(p, to; human, pace = 1.6)) do xy
+        drag_event(p, entered ? "dragOver" : "dragEnter", xy, data)
+        entered = true
+    end
+    drag_event(p, "dragOver", to, data)
+    drag_event(p, "drop", to, data)
+    return p
+end
+
+function drag_event(p::Tab, type::AbstractString, xy::Tuple{Float64,Float64}, data)
+    cdp(p, "Input.dispatchDragEvent", Dict{String,Any}("type" => type, "x" => xy[1], "y" => xy[2],
+                                                       "data" => data, "modifiers" => p.modifiers))
+    p.mouse = xy
     return p
 end
 
